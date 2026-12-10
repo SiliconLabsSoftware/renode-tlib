@@ -4223,7 +4223,7 @@ void gen_sve_str(DisasContext *s, TCGv_ptr base, int vofs, int len, int rn, int 
 
     /* Predicate register stores can be any multiple of 2.  */
     if(len_remain) {
-        t0 = tcg_temp_new_i64();
+        t0 = tcg_temp_local_new_i64();
         tcg_gen_ld_i64(t0, base, vofs + len_align);
 
         switch(len_remain) {
