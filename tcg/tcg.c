@@ -77,9 +77,13 @@ static TCGRegSet tcg_target_call_clobber_regs;
 TCGOpcodeEntry *gen_opc_ptr;
 TCGArg *gen_opparam_ptr;
 
-static inline void tcg_print_opcode_backtrace(TCGContext *s)
+void tcg_print_opcode_backtrace(TCGContext *s)
 {
 #ifdef TCG_OPCODE_BACKTRACE
+    if(s == NULL) {
+        tlib_printf(LOG_LEVEL_WARNING, "%s: Backtrace not available", __func__);
+        return;
+    }
     TCGOpcodeEntry *entry = s->current_code;
     if(entry == NULL) {
         tlib_printf(LOG_LEVEL_WARNING, "%s: Current opcode not set", __func__);
@@ -1708,7 +1712,6 @@ static int tcg_reg_alloc_call(TCGContext *s, const TCGOpDef *def, TCGOpcode opc,
                 /* XXX: sign extend ? */
                 tcg_out_movi(s, ts->type, reg, ts->val);
             } else {
-                tcg_print_opcode_backtrace(s);
                 tcg_abort();
             }
             tcg_regset_set_reg(allocated_regs, reg);
@@ -1906,6 +1909,7 @@ static inline int tcg_gen_code_common(TCGContext *s, uint8_t *gen_code_buf)
         op_index++;
     }
 the_end:
+    s->current_code = NULL;
     if(num_insns >= 0) {
         tcg->gen_insn_end_off[num_insns] = tcg_current_code_size(s);
     }

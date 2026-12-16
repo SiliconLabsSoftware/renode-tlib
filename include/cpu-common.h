@@ -9,6 +9,7 @@
 //  #endif
 
 #include <stdbool.h>
+#include <assert.h>
 
 #include "targphys.h"
 #include "bswap.h"
@@ -26,18 +27,13 @@ typedef uintptr_t ram_addr_t;
 typedef void CPUWriteMemoryFunc(void *opaque, target_phys_addr_t addr, uint32_t value);
 typedef uint32_t CPUReadMemoryFunc(void *opaque, target_phys_addr_t addr);
 
-void cpu_register_physical_memory_log(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
-                                      ram_addr_t region_offset, bool log_dirty);
+void cpu_register_physical_memory_offset(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
+                                         ram_addr_t region_offset, uint32_t access_type);
 
-static inline void cpu_register_physical_memory_offset(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
-                                                       ram_addr_t region_offset)
+static inline void cpu_register_physical_memory(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
+                                                uint32_t access_type)
 {
-    cpu_register_physical_memory_log(start_addr, size, phys_offset, region_offset, false);
-}
-
-static inline void cpu_register_physical_memory(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset)
-{
-    cpu_register_physical_memory_offset(start_addr, size, phys_offset, 0);
+    cpu_register_physical_memory_offset(start_addr, size, phys_offset, 0, access_type);
 }
 
 ram_addr_t cpu_get_physical_page_desc(target_phys_addr_t addr);
@@ -71,15 +67,16 @@ void cpu_physical_memory_write_rom(target_phys_addr_t addr, const uint8_t *buf, 
 
 #define IO_MEM_SHIFT 3
 
-#define IO_MEM_RAM        (0 << IO_MEM_SHIFT) /* hardcoded offset */
-#define IO_MEM_ROM        (1 << IO_MEM_SHIFT) /* hardcoded offset */
-#define IO_MEM_UNASSIGNED (2 << IO_MEM_SHIFT)
-#define IO_MEM_NOTDIRTY   (3 << IO_MEM_SHIFT)
-//  TLB_MMIO (4 << IO_MEM_SHIFT)
-#define IO_MEM_EXECUTABLE_IO (8 << IO_MEM_SHIFT)
-/* Acts like a ROM when read and like a device when written.  */
-#define IO_MEM_ROMD    (1)
-#define IO_MEM_SUBPAGE (2)
+#define IO_MEM_RAM        (0b00 << IO_MEM_SHIFT) /* hardcoded offset */
+#define IO_MEM_ROM        (0b01 << IO_MEM_SHIFT) /* hardcoded offset */
+#define IO_MEM_UNASSIGNED (0b10 << IO_MEM_SHIFT)
+#define IO_MEM_NOTDIRTY   (0b11 << IO_MEM_SHIFT)
+//  TLB_MMIO (0b100 << IO_MEM_SHIFT)
+#define IO_MEM_EXECUTABLE_IO (0b1000 << IO_MEM_SHIFT)
+
+static_assert((1ull << TARGET_PAGE_BITS) > (IO_MEM_RAM | IO_MEM_ROM | IO_MEM_UNASSIGNED | IO_MEM_NOTDIRTY | IO_MEM_EXECUTABLE_IO),
+              "Target page bits below expected minimal value; "
+              "verify if there are no overlap with `IO_MEM_*` flags");
 
 typedef struct __attribute__((__packed__)) {
     bool dirty : 1;
@@ -88,6 +85,8 @@ typedef struct __attribute__((__packed__)) {
     /* Set while memory is mapped over an executable IO page, so that the
        `executable_io_mem` flag can be restored once the page is unmapped. */
     bool was_executable_io_mem : 1;
+    bool read_mmio : 1;
+    bool write_mmio : 1;
 } PhysPageDescFlags;
 
 typedef struct PhysPageDesc {

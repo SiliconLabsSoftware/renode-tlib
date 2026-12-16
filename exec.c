@@ -1746,8 +1746,7 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
         }
     }
 
-    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
-        /* IO memory case (romd handled later) */
+    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM) {
         address |= TLB_MMIO;
         if(pd & IO_MEM_EXECUTABLE_IO) {
             address |= IO_MEM_EXECUTABLE_IO;
@@ -1769,8 +1768,7 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
            It would be nice to pass an offset from the base address
            of that region.  This would avoid having to special case RAM,
            and avoid full address decoding in every device.
-           We can't use the high bits of pd for this because
-           IO_MEM_ROMD uses these as a ram address.  */
+         */
         iotlb = (pd & ~TARGET_PAGE_MASK);
         if(p && !(pd & IO_MEM_EXECUTABLE_IO)) {
             iotlb += p->region_offset;
@@ -1781,17 +1779,25 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
 
     code_address = address;
 
-    if(is_io_accessed(env, vaddr)) {
+    bool any_io_access = p != NULL && (p->flags.read_mmio || p->flags.write_mmio);
+    bool whole_page_via_io = is_io_accessed(env, vaddr);
+    if(any_io_access || whole_page_via_io) {
         iotlb = paddr;
-        address |= TLB_MMIO;
+        if(whole_page_via_io) {
+            address |= TLB_MMIO;
+        }
     }
 
     index = (vaddr >> TARGET_PAGE_BITS) & (CPU_TLB_SIZE - 1);
     env->iotlb[mmu_idx][index] = iotlb - vaddr;
     te = &env->tlb_table[mmu_idx][index];
     te->addend = addend - vaddr;
+
     if(prot & PAGE_READ) {
         te->addr_read = address;
+        if(p != NULL && p->flags.read_mmio) {
+            te->addr_read |= TLB_MMIO;
+        }
     } else {
         te->addr_read = -1;
     }
@@ -1801,14 +1807,15 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
     } else {
         te->addr_code = -1;
     }
+
     if(prot & PAGE_WRITE) {
-        if((pd & ~TARGET_PAGE_MASK) == IO_MEM_ROM || (pd & IO_MEM_ROMD)) {
-            /* Write access calls the I/O callback.  */
-            te->addr_write = address | TLB_MMIO;
-        } else if((pd & ~TARGET_PAGE_MASK) == IO_MEM_RAM && !p->flags.dirty) {
+        if((pd & ~TARGET_PAGE_MASK) == IO_MEM_RAM && !p->flags.dirty) {
             te->addr_write = address | TLB_NOTDIRTY;
         } else {
             te->addr_write = address;
+        }
+        if(p != NULL && p->flags.write_mmio) {
+            te->addr_write |= TLB_MMIO;
         }
     } else {
         te->addr_write = -1;
@@ -1823,8 +1830,8 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
    start_addr and region_offset are rounded down to a page boundary
    before calculating this offset.  This should not be a problem unless
    the low bits of start_addr and region_offset differ.  */
-void cpu_register_physical_memory_log(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
-                                      ram_addr_t region_offset, bool log_dirty)
+void cpu_register_physical_memory_offset(target_phys_addr_t start_addr, ram_addr_t size, ram_addr_t phys_offset,
+                                         ram_addr_t region_offset, uint32_t access_type)
 {
     target_phys_addr_t addr, end_addr;
     PhysPageDesc *p;
@@ -1844,8 +1851,12 @@ void cpu_register_physical_memory_log(target_phys_addr_t start_addr, ram_addr_t 
         if(p && p->phys_offset != IO_MEM_UNASSIGNED) {
             p->phys_offset = phys_offset;
             p->flags.dirty = true;
-            if((phys_offset & ~TARGET_PAGE_MASK) <= IO_MEM_ROM || (phys_offset & IO_MEM_ROMD)) {
+            if((phys_offset & ~TARGET_PAGE_MASK) <= IO_MEM_ROM) {
                 phys_offset += TARGET_PAGE_SIZE;
+            }
+            if(access_type != 0) {
+                p->flags.read_mmio = !(PAGE_READ & access_type);
+                p->flags.write_mmio = !(PAGE_WRITE & access_type);
             }
         } else {
             PhysPageDescFlags flags = p ? p->flags : (PhysPageDescFlags) { 0 };
@@ -1854,10 +1865,14 @@ void cpu_register_physical_memory_log(target_phys_addr_t start_addr, ram_addr_t 
                 flags.executable_io_mem = false;
                 flags.was_executable_io_mem = true;
             }
+            if(access_type != 0) {
+                flags.read_mmio = !(PAGE_READ & access_type);
+                flags.write_mmio = !(PAGE_WRITE & access_type);
+            }
             p = phys_page_alloc(addr >> TARGET_PAGE_BITS, flags);
             p->phys_offset = phys_offset;
             p->region_offset = region_offset;
-            if((phys_offset & ~TARGET_PAGE_MASK) <= IO_MEM_ROM || (phys_offset & IO_MEM_ROMD)) {
+            if((phys_offset & ~TARGET_PAGE_MASK) <= IO_MEM_ROM) {
                 phys_offset += TARGET_PAGE_SIZE;
             }
         }
@@ -1993,7 +2008,7 @@ void cpu_physical_memory_rw(target_phys_addr_t addr, uint8_t *buf, int len, int 
                 }
             }
         } else {
-            if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
+            if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM) {
                 target_phys_addr_t addr1 = addr;
                 /* I/O case */
                 if(p) {
@@ -2054,7 +2069,7 @@ void cpu_physical_memory_write_rom(target_phys_addr_t addr, const uint8_t *buf, 
             pd = p->phys_offset;
         }
 
-        if((pd & ~TARGET_PAGE_MASK) != IO_MEM_RAM && (pd & ~TARGET_PAGE_MASK) != IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
+        if((pd & ~TARGET_PAGE_MASK) != IO_MEM_RAM && (pd & ~TARGET_PAGE_MASK) != IO_MEM_ROM) {
             /* do nothing */
         } else {
             uintptr_t addr1;
@@ -2085,7 +2100,7 @@ static uint32_t ldl_phys_aligned(target_phys_addr_t addr)
         pd = p->phys_offset;
     }
 
-    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
+    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM) {
         /* I/O case */
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
@@ -2132,7 +2147,7 @@ static uint64_t ldq_phys_aligned(target_phys_addr_t addr)
         pd = p->phys_offset;
     }
 
-    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
+    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM) {
         /* I/O case */
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;
@@ -2198,7 +2213,7 @@ uint32_t lduw_phys(target_phys_addr_t addr)
         pd = p->phys_offset;
     }
 
-    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM && !(pd & IO_MEM_ROMD)) {
+    if((pd & ~TARGET_PAGE_MASK) > IO_MEM_ROM) {
         /* I/O case */
         if(p) {
             addr = (addr & ~TARGET_PAGE_MASK) + p->region_offset;

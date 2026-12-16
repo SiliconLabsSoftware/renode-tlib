@@ -427,14 +427,14 @@ uint32_t tlib_get_page_size()
 
 EXC_INT_0(uint32_t, tlib_get_page_size)
 
-void tlib_map_range(uint64_t start_addr, uint64_t length)
+void tlib_map_range(uint64_t start_addr, uint64_t length, uint32_t access_type)
 {
     ram_addr_t phys_offset = start_addr;
     ram_addr_t size = length;
-    cpu_register_physical_memory(start_addr, size, phys_offset | IO_MEM_RAM);
+    cpu_register_physical_memory(start_addr, size, phys_offset | IO_MEM_RAM, access_type);
 }
 
-EXC_VOID_2(tlib_map_range, uint64_t, start_addr, uint64_t, length)
+EXC_VOID_3(tlib_map_range, uint64_t, start_addr, uint64_t, length, uint32_t, access_type)
 
 void tlib_unmap_range(uint64_t start, uint64_t end)
 {
@@ -454,6 +454,7 @@ EXC_VOID_2(tlib_unmap_range, uint64_t, start, uint64_t, end)
 
 void tlib_register_access_flags_for_range(uint64_t start_address, uint64_t length, uint32_t is_executable_io_mem)
 {
+    PhysPageDesc *pd;
     PhysPageDescFlags flags = {
         .executable_io_mem = is_executable_io_mem ? true : false,
     };
@@ -461,11 +462,20 @@ void tlib_register_access_flags_for_range(uint64_t start_address, uint64_t lengt
     //  If needed split ranges
     uint64_t addr = start_address;
     while(addr < (start_address + length)) {
-        phys_page_alloc(addr >> TARGET_PAGE_BITS, flags);
+        pd = phys_page_find(addr >> TARGET_PAGE_BITS);
+        if(pd) {
+            pd->flags.was_executable_io_mem = pd->flags.executable_io_mem;
+            pd->flags.executable_io_mem = flags.executable_io_mem;
+        } else {
+            phys_page_alloc(addr >> TARGET_PAGE_BITS, flags);
+        }
         addr += TARGET_PAGE_SIZE;
     }
     tlib_printf(LOG_LEVEL_DEBUG, "Registering range flags; start_address: 0x%x, length: 0x%x, flags: 0x%x", start_address, length,
                 flags);
+    //  No need to flush the TLB here, as this function is called either:
+    //  * Before the machine starts
+    //  * Or during remapping after the TLB has already been flushed
 }
 EXC_VOID_3(tlib_register_access_flags_for_range, uint64_t, startAddress, uint64_t, length, uint32_t, is_executable_io_mem)
 
@@ -1069,7 +1079,13 @@ EXC_VOID_1(tlib_reset_mmu_windows_covering_address, uint64_t, address)
 
 void tlib_reset_all_mmu_windows(void)
 {
+    //  Zeroize all windows, so the space is reclaimed after the reset
+    for(int i = 0; i < env->external_mmu_window_count; ++i) {
+        memset(&cpu->external_mmu_windows[i], 0, sizeof(ExtMmuRange));
+    }
     cpu->external_mmu_window_count = 0;
+    cpu->external_mmu_window_next_id = 0;
+    cpu->external_mmu_windows_unsorted = false;
 }
 
 EXC_VOID_0(tlib_reset_all_mmu_windows)
